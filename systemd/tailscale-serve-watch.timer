@@ -1,0 +1,9 @@
+[Unit]
+Description=Check Tailscale serve and Funnel every 15 minutes
+
+[Timer]
+OnCalendar=*:7/15
+Unit=tailscale-serve-watch.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+"""tailscale-serve-watch: tell me when this machine publishes something new through Tailscale.
+
+`tailscale serve` publishes a local port to your whole tailnet, and Funnel publishes it to the internet. Both
+are one command, and nothing compares what is published now with what you meant to publish. This does.
+
+It compares `tailscale serve status --json` with a list you approved:
+  - any Funnel (AllowFunnel true on a host:port)          -> crit
+  - a port that is not on the approved list                -> warn
+  - an approved port whose path -> target mapping changed  -> warn
+  - an approved port that is gone                          -> printed only (less exposure is not an alert)
+It alerts when the drift CHANGES, again every 24 h while it lasts, and once with "ok" when it clears.
+A failed or unparsable read is no data: exit 1 and no alert about ports.
+Read-only: it never closes anything.
+
+  tailscale-serve-watch              check (run it from a timer)
+  tailscale-serve-watch --approve    write what is published NOW as the approved list (refuses while a Funnel is on)
+  tailscale-serve-watch --show       print the approved list against what is published now
+
+Alerts go to the command in TSW_ALERT, called as: <command> <crit|warn|ok> tailscale-serve <message>.
+Without TSW_ALERT it only prints. Files: TSW_BASELINE (default ~/.config/tailscale-serve-watch/baseline.json),
+TSW_STATE (default ~/.local/state/tailscale-serve-watch/state.json). For tests: TSW_STATUS_FILE, TSW_NOW.
+"""
+import json
+import os
+import subprocess
+import sys
+import time
+
+CONFIG = os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config")
+STATE_HOME = os.environ.get("XDG_STATE_HOME") or os.path.expanduser("~/.local/state")
+BASELINE = os.environ.get("TSW_BASELINE", f"{CONFIG}/tailscale-serve-watch/baseline.json")
+STATE = os.environ.get("TSW_STATE", f"{STATE_HOME}/tailscale-serve-watch/state.json")
+ALERT = os.environ.get("TSW_ALERT", "")
+STATUS_FILE = os.environ.get("TSW_STATUS_FILE")
+NOW = float(os.environ.get("TSW_NOW") or time.time())
+RENAG_S = 24 * 3600
+
+
+def read_status():
+    """-> (ports {port: {path: target}}, funnels [host:port]). Raises on any read or shape problem."""
+    if STATUS_FILE:
+        raw = open(STATUS_FILE).read()
+    else:
+        r = subprocess.run(["tailscale", "serve", "status", "--json"], capture_output=True, text=True, timeout=20)
+        if r.returncode != 0:
+            raise RuntimeError(f"tailscale serve status exit {r.returncode}: {r.stderr.strip()[:200]}")
+        raw = r.stdout
+    d = json.loads(raw)
+    if not isinstance(d, dict):
+        raise RuntimeError("serve status is not an object")
+    ports = {}
+    for port, spec in (d.get("TCP") or {}).items():
+        ports.setdefault(str(port), {})
+        if isinstance(spec, dict) and spec.get("TCPForward"):
+            ports[str(port)]["(tcp)"] = str(spec["TCPForward"])
+    for hostport, web in (d.get("Web") or {}).items():
+        port = hostport.rsplit(":", 1)[-1]
+        ports.setdefault(port, {})
+        for path, h in ((web or {}).get("Handlers") or {}).items():
+            ports[port][path] = str((h or {}).get("Proxy") or (h or {}).get("Path") or (h or {}).get("Text") or "?")
+    funnels = sorted(hp for hp, on in (d.get("AllowFunnel") or {}).items() if on)
+    return ports, funnels
+
+
+def drift(base, ports, funnels):
+    """-> (crit lines, warn lines, info lines)."""
+    crit = [f"FUNNEL ON (public internet): {hp}" for hp in funnels]
+    warn, info = [], []
+    for port in sorted(ports, key=int):
+        if port not in base:
+            tg = ", ".join(f"{p} -> {t}" for p, t in sorted(ports[port].items())) or "no handler"
+            warn.append(f"new port :{port} ({tg})")
+        elif ports[port] != base[port]:
+            was = ", ".join(f"{p} -> {t}" for p, t in sorted(base[port].items()))
+            now = ", ".join(f"{p} -> {t}" for p, t in sorted(ports[port].items()))
+            warn.append(f"port :{port} changed: {was}  =>  {now}")
+    for port in sorted(set(base) - set(ports), key=int):
+        info.append(f"approved port :{port} is no longer published")
+    return crit, warn, info
+
+
+def alert(sev, msg):
+    if ALERT:
+        subprocess.run([*ALERT.split(), sev, "tailscale-serve", msg], timeout=60)
+
+
+def main():
+    arg = sys.argv[1] if len(sys.argv) > 1 else ""
+    try:
+        ports, funnels = read_status()
+    except Exception as e:  # a failed read is no data
+        print(f"tailscale-serve-watch: cannot read serve status: {type(e).__name__}: {e}")
+        return 1
+    if arg == "--approve":
+        if funnels:
+            print(f"refusing to approve while a Funnel is on: {funnels}")
+            return 2
+        os.makedirs(os.path.dirname(BASELINE) or ".", exist_ok=True)
+        tmp = BASELINE + ".tmp"
+        json.dump({"approved": ports, "approved_at": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(NOW))},
+                  open(tmp, "w"), indent=1, sort_keys=True)
+        os.replace(tmp, BASELINE)
+        print(f"baseline written: {len(ports)} ports -> {BASELINE}")
+        return 0
+    try:
+        base = json.load(open(BASELINE))["approved"]
+    except Exception as e:
+        print(f"tailscale-serve-watch: no usable baseline at {BASELINE} ({type(e).__name__}); run --approve")
+        return 1
+    crit, warn, info = drift(base, ports, funnels)
+    if arg == "--show":
+        print(f"baseline {len(base)} ports, now {len(ports)} ports, funnels {funnels or 'none'}")
+        for line in crit + warn + info:
+            print(" -", line)
+        return 0
+    try:
+        st = json.load(open(STATE))
+    except Exception:
+        st = {"sig": "", "last": 0}
+    sig = json.dumps([crit, warn])
+    for line in info:
+        print("info:", line)
+    if crit or warn:
+        if sig != st.get("sig") or NOW - st.get("last", 0) >= RENAG_S:
+            head = "Tailscale FUNNEL is on" if crit else "Tailscale serve changed"
+            alert("crit" if crit else "warn",
+                  f"{head}: " + " · ".join(crit + warn)
+                  + (". A Funnel cannot be approved. Look at: tailscale funnel status." if crit else
+                     ". If intended: tailscale-serve-watch --approve. If not: tailscale serve status."))
+            st = {"sig": sig, "last": NOW}
+        print(f"DRIFT: {len(crit)} crit, {len(warn)} warn: " + " | ".join(crit + warn))
+    else:
+        if st.get("sig"):
+            alert("ok", f"Tailscale serve matches the approved list again ({len(ports)} ports, no Funnel)")
+        st = {"sig": "", "last": 0}
+        print(f"ok: {len(ports)} ports published, all approved, no Funnel")
+    os.makedirs(os.path.dirname(STATE) or ".", exist_ok=True)
+    tmp = STATE + ".tmp"
+    json.dump(st, open(tmp, "w"))
+    os.replace(tmp, STATE)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

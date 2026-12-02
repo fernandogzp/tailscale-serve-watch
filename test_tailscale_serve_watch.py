@@ -1,0 +1,99 @@
+"""Tests for tailscale-serve-watch: made-up serve status files, a fake alert script, its own baseline and state.
+It never calls tailscale.
+
+    python3 test_tailscale_serve_watch.py
+"""
+import json, os, subprocess, sys, tempfile
+
+SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tailscale-serve-watch")
+T = tempfile.mkdtemp(prefix="tsw-")
+ALERTS = f"{T}/alerts"
+open(f"{T}/alert", "w").write(f'#!/bin/bash\necho "$1|$2|$3" >> {ALERTS}\n')
+os.chmod(f"{T}/alert", 0o755)
+ok = True
+
+
+def status(ports, funnel=None, raw=None):
+    d = {"TCP": {p: {"HTTPS": True} for p in ports},
+         "Web": {f"box.ts.net:{p}": {"Handlers": {path: {"Proxy": tg} for path, tg in h.items()}} for p, h in ports.items()}}
+    if funnel:
+        d["AllowFunnel"] = {f"box.ts.net:{p}": True for p in funnel}
+    open(f"{T}/status.json", "w").write(raw if raw is not None else json.dumps(d))
+
+
+def run(*args, now=1000):
+    open(ALERTS, "w").close()
+    env = {**os.environ, "TSW_STATUS_FILE": f"{T}/status.json", "TSW_BASELINE": f"{T}/base.json", "TSW_STATE": f"{T}/state.json",
+           "TSW_ALERT": f"{T}/alert", "TSW_NOW": str(now)}
+    r = subprocess.run([sys.executable, SCRIPT, *args], env=env, capture_output=True, text=True)
+    return r.returncode, r.stdout, [l for l in open(ALERTS).read().split("\n") if l]
+
+
+def check(name, cond):
+    global ok
+    ok &= bool(cond)
+    print(("PASS " if cond else "FAIL ") + name)
+
+
+BASE = {"443": {"/": "http://localhost:3000"}, "8443": {"/": "http://127.0.0.1:8080", "/metrics": "http://127.0.0.1:9100"}}
+
+status(BASE)
+rc, out, al = run()
+check("no baseline: exit 1, no alert", rc == 1 and not al and "no usable baseline" in out)
+rc, out, al = run("--approve")
+check("--approve writes the baseline", rc == 0 and json.load(open(f"{T}/base.json"))["approved"] == BASE)
+rc, out, al = run()
+check("matches baseline: ok, no alert", rc == 0 and not al and out.startswith("ok: 2 ports"))
+
+status({**BASE, "9999": {"/": "http://127.0.0.1:9999"}})
+rc, out, al = run()
+check("new port: one warn naming it", rc == 0 and len(al) == 1 and al[0].startswith("warn|tailscale-serve|") and ":9999" in al[0])
+rc, out, al = run(now=1900)
+check("same drift 15 min later: no second page", rc == 0 and not al and "DRIFT" in out)
+rc, out, al = run(now=1000 + 24 * 3600)
+check("same drift after 24 h: re-nag", len(al) == 1)
+
+status({**BASE, "9999": {"/": "http://127.0.0.1:9999"}, "7777": {"/": "http://127.0.0.1:7"}})
+rc, out, al = run(now=2000 + 24 * 3600)
+check("drift changes (another port): pages again", len(al) == 1 and ":7777" in al[0])
+
+status(BASE)
+rc, out, al = run(now=3000 + 24 * 3600)
+check("back to baseline: one ok", len(al) == 1 and al[0].startswith("ok|"))
+rc, out, al = run(now=4000 + 24 * 3600)
+check("still fine: silent", not al)
+
+status({"443": {"/": "http://127.0.0.1:6666"}, "8443": BASE["8443"]})
+rc, out, al = run(now=5000 + 24 * 3600)
+check("approved port, new target: warn with old and new", len(al) == 1 and "3000" in al[0] and "6666" in al[0])
+
+status({"443": BASE["443"]})
+rc, out, al = run(now=6000 + 24 * 3600)
+check("an approved port gone: info only, plus the ok for the cleared drift", "no longer published" in out and all(a.startswith("ok|") for a in al))
+
+status(BASE, funnel=["443"])
+rc, out, al = run(now=7000 + 24 * 3600)
+check("Funnel on: crit", len(al) == 1 and al[0].startswith("crit|") and "FUNNEL" in al[0])
+rc, out, al = run("--approve", now=7100 + 24 * 3600)
+check("--approve refuses while a Funnel is on", rc == 2 and json.load(open(f"{T}/base.json"))["approved"] == BASE)
+
+status(BASE, raw="")
+rc, out, al = run(now=8000 + 24 * 3600)
+check("empty read: exit 1, no alert, state untouched", rc == 1 and not al and "cannot read" in out)
+status(BASE, raw='{"TCP": {"443"')
+rc, out, al = run(now=8100 + 24 * 3600)
+check("truncated JSON: exit 1, no alert", rc == 1 and not al)
+status({}, raw="{}")
+rc, out, al = run(now=8200 + 24 * 3600)
+check("empty serve config: both approved ports reported gone, no warn/crit", rc == 0 and out.count("no longer published") == 2
+      and not any(a.startswith(("warn|", "crit|")) for a in al))
+status({**BASE, "9999": {"/": "http://127.0.0.1:9999"}})
+env = {**os.environ, "TSW_STATUS_FILE": f"{T}/status.json", "TSW_BASELINE": f"{T}/base.json", "TSW_STATE": f"{T}/state2.json", "TSW_NOW": "1"}
+env.pop("TSW_ALERT", None)
+r = subprocess.run([sys.executable, SCRIPT], env=env, capture_output=True, text=True)
+check("no alert command set: the drift is printed and nothing breaks", r.returncode == 0 and "DRIFT: 0 crit, 1 warn" in r.stdout)
+env.update({"TSW_BASELINE": f"{T}/new/dir/base.json", "TSW_STATE": f"{T}/new/dir/state.json"})
+r = subprocess.run([sys.executable, SCRIPT, "--approve"], env=env, capture_output=True, text=True)
+check("--approve creates the folder for the approved list", r.returncode == 0 and os.path.exists(f"{T}/new/dir/base.json"))
+print("ALL PASS" if ok else "SOME FAILED")
+sys.exit(0 if ok else 1)

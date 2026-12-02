@@ -1,0 +1,7 @@
+[Unit]
+Description=Compare what Tailscale publishes with the approved list
+
+[Service]
+Type=oneshot
+# Environment=TSW_ALERT=/path/to/your/alert-command
+ExecStart=%h/.local/bin/tailscale-serve-watch
