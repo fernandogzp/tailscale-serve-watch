@@ -72,6 +72,8 @@ One Python file with no dependencies. Copy `tailscale-serve-watch` to a director
 
 ## Tests
 
+The same lint and tests run on GitHub on every push: see [`.github/workflows/ci.yml`](.github/workflows/ci.yml).
+
 `python3 test_tailscale_serve_watch.py` uses made-up status files and a fake alert command. It never calls
 tailscale. This is its real output:
 
