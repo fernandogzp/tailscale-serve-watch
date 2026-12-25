@@ -116,5 +116,38 @@ check("--show prints crit, warn and info lines", rc == 0
       and " - new port :9999" in out
       and " - approved port :8443 is no longer published" in out)
 
+FAKE = f"{T}/fakebin"
+FAKE_DIR = f"{T}/fake"
+os.makedirs(FAKE, exist_ok=True)
+os.makedirs(FAKE_DIR, exist_ok=True)
+open(f"{FAKE}/tailscale", "w").write(
+    f'#!/bin/sh\ncat {FAKE_DIR}/out\ncat {FAKE_DIR}/err >&2\nexit "$(cat {FAKE_DIR}/code)"\n')
+os.chmod(f"{FAKE}/tailscale", 0o755)
+json.dump({"approved": BASE}, open(f"{T}/cli_base.json", "w"))
+
+
+def run_ts(args=(), code=0, out="", err="", now=1000):
+    open(ALERTS, "w").close()
+    open(f"{FAKE_DIR}/out", "w").write(out)
+    open(f"{FAKE_DIR}/err", "w").write(err)
+    open(f"{FAKE_DIR}/code", "w").write(str(code))
+    env = {**os.environ, "PATH": FAKE + os.pathsep + os.environ.get("PATH", ""),
+           "TSW_BASELINE": f"{T}/cli_base.json", "TSW_STATE": f"{T}/cli_state.json",
+           "TSW_ALERT": f"{T}/alert", "TSW_NOW": str(now)}
+    env.pop("TSW_STATUS_FILE", None)
+    return subprocess.run([sys.executable, SCRIPT, *args], env=env, capture_output=True, text=True)
+
+
+status(BASE)
+raw = open(f"{T}/status.json").read()
+r = run_ts(out=raw)
+check("tailscale command: stdout is captured and parsed", r.returncode == 0 and "ok: 2 ports" in r.stdout)
+r = run_ts(out=raw)
+check("tailscale command: exit 0 is success", r.returncode == 0 and "cannot read" not in r.stdout)
+long_err = "e" * 200 + "Z"
+r = run_ts(code=2, err=long_err)
+check("tailscale command: error keeps only the first 200 stderr chars",
+      r.returncode == 1 and "exit 2: " + "e" * 200 in r.stdout and long_err not in r.stdout)
+
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
