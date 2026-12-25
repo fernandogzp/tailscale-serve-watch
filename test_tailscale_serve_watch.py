@@ -95,5 +95,26 @@ check("no alert command set: the drift is printed and nothing breaks", r.returnc
 env.update({"TSW_BASELINE": f"{T}/new/dir/base.json", "TSW_STATE": f"{T}/new/dir/state.json"})
 r = subprocess.run([sys.executable, SCRIPT, "--approve"], env=env, capture_output=True, text=True)
 check("--approve creates the folder for the approved list", r.returncode == 0 and os.path.exists(f"{T}/new/dir/base.json"))
+
+status(BASE)
+rc, out, al = run("--approve")
+raw = open(f"{T}/base.json").read()
+check("--approve writes the baseline with indent=1", rc == 0 and raw == json.dumps(
+    {"approved": BASE, "approved_at": "1970-01-01T00:16:40Z"}, indent=1, sort_keys=True))
+
+status(BASE)
+rc, out, al = run("--show")
+check("--show with no funnels says none", rc == 0 and "funnels none" in out)
+status(BASE, funnel=["443"])
+rc, out, al = run("--show")
+check("--show with a Funnel prints it", rc == 0 and "funnels ['box.ts.net:443']" in out)
+
+status({"443": BASE["443"], "9999": {"/": "http://127.0.0.1:9999"}}, funnel=["9999"])
+rc, out, al = run("--show")
+check("--show prints crit, warn and info lines", rc == 0
+      and " - FUNNEL ON (public internet): box.ts.net:9999" in out
+      and " - new port :9999" in out
+      and " - approved port :8443 is no longer published" in out)
+
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
