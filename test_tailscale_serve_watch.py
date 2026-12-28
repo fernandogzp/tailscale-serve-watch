@@ -186,5 +186,33 @@ rc, out, al = run("--approve")
 check("a Redirect target is kept, so a changed one is seen",
       json.load(open(f"{T}/base.json"))["approved"] == {"443": {"/": "https://a.example"}})
 
+# the alert command fails: nothing counts as sent
+open(f"{T}/bad-alert", "w").write(f'#!/bin/bash\necho "$1|$2|$3" >> {ALERTS}\nexit 1\n')
+os.chmod(f"{T}/bad-alert", 0o755)
+
+
+def run_with(alert, now):
+    open(ALERTS, "w").close()
+    env = {**os.environ, "TSW_STATUS_FILE": f"{T}/status.json", "TSW_BASELINE": f"{T}/base.json",
+           "TSW_STATE": f"{T}/state.json", "TSW_ALERT": alert, "TSW_NOW": str(now)}
+    r = subprocess.run([sys.executable, SCRIPT], env=env, capture_output=True, text=True)
+    return r.returncode, r.stdout, [l for l in open(ALERTS).read().split("\n") if l]
+
+
+json.dump({"approved": BASE}, open(f"{T}/base.json", "w"))
+os.remove(f"{T}/state.json")
+status(BASE, funnel=["443"])
+rc, out, al = run_with(f"{T}/bad-alert", 1000)
+check("failed alert: exit 1 and it says so", rc == 1 and "alert command failed" in out and "DRIFT" in out)
+rc, out, al = run_with(f"{T}/alert", 1900)
+check("failed alert: sent again on the next run", rc == 0 and len(al) == 1 and al[0].startswith("crit|"))
+rc, out, al = run_with(f"{T}/no-such-command", 1000 + 3 * 24 * 3600)
+check("alert command that does not exist: exit 1, no traceback", rc == 1 and "alert command failed" in out and "DRIFT" in out)
+status(BASE)
+rc, out, al = run_with(f"{T}/bad-alert", 4 * 24 * 3600)
+check("failed ok message: exit 1", rc == 1 and len(al) == 1)
+rc, out, al = run_with(f"{T}/alert", 4 * 24 * 3600 + 900)
+check("failed ok message: sent again", rc == 0 and len(al) == 1 and al[0].startswith("ok|"))
+
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)

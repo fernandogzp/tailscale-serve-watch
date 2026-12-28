@@ -18,7 +18,8 @@ Read-only: it never closes anything.
   tailscale-serve-watch --show       print the approved list against what is published now
 
 Alerts go to the command in TSW_ALERT, called as: <command> <crit|warn|ok> tailscale-serve <message>.
-Without TSW_ALERT it only prints. Files: TSW_BASELINE (default ~/.config/tailscale-serve-watch/baseline.json),
+Without TSW_ALERT it only prints. If that command fails, the run exits 1 and the
+same message is sent again on the next run. Files: TSW_BASELINE (default ~/.config/tailscale-serve-watch/baseline.json),
 TSW_STATE (default ~/.local/state/tailscale-serve-watch/state.json). For tests: TSW_STATUS_FILE, TSW_NOW.
 """
 import json
@@ -102,8 +103,16 @@ def drift(base, ports, funnels):
 
 
 def alert(sev, msg):
-    if ALERT:
-        subprocess.run([*ALERT.split(), sev, "tailscale-serve", msg], timeout=60)
+    """-> False when the alert command failed: the message then does not count as sent."""
+    if not ALERT:
+        return True
+    try:
+        code = subprocess.run([*ALERT.split(), sev, "tailscale-serve", msg], timeout=60).returncode
+    except (OSError, subprocess.SubprocessError) as e:
+        code = type(e).__name__
+    if code != 0:
+        print(f"tailscale-serve-watch: alert command failed ({code}); it will be tried again on the next run", flush=True)
+    return code == 0
 
 
 def main():
@@ -140,27 +149,30 @@ def main():
     except Exception:
         st = {"sig": "", "last": 0}
     sig = json.dumps([crit, warn])
+    sent = True
     for line in info:
         print("info:", line)
     if crit or warn:
         if sig != st.get("sig") or NOW - st.get("last", 0) >= RENAG_S:
             head = "Tailscale FUNNEL is on" if crit else "Tailscale serve changed"
-            alert("crit" if crit else "warn",
-                  f"{head}: " + " · ".join(crit + warn)
-                  + (". A Funnel cannot be approved. Look at: tailscale funnel status." if crit else
-                     ". If intended: tailscale-serve-watch --approve. If not: tailscale serve status."))
-            st = {"sig": sig, "last": NOW}
+            sent = alert("crit" if crit else "warn",
+                         f"{head}: " + " · ".join(crit + warn)
+                         + (". A Funnel cannot be approved. Look at: tailscale funnel status." if crit else
+                            ". If intended: tailscale-serve-watch --approve. If not: tailscale serve status."))
+            if sent:
+                st = {"sig": sig, "last": NOW}
         print(f"DRIFT: {len(crit)} crit, {len(warn)} warn: " + " | ".join(crit + warn))
     else:
         if st.get("sig"):
-            alert("ok", f"Tailscale serve matches the approved list again ({len(ports)} ports, no Funnel)")
-        st = {"sig": "", "last": 0}
+            sent = alert("ok", f"Tailscale serve matches the approved list again ({len(ports)} ports, no Funnel)")
+        if sent:
+            st = {"sig": "", "last": 0}
         print(f"ok: {len(ports)} ports published, all approved, no Funnel")
     os.makedirs(os.path.dirname(STATE) or ".", exist_ok=True)
     tmp = STATE + ".tmp"
     json.dump(st, open(tmp, "w"))
     os.replace(tmp, STATE)
-    return 0
+    return 0 if sent else 1
 
 
 if __name__ == "__main__":
