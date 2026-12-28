@@ -38,7 +38,7 @@ RENAG_S = 24 * 3600
 
 
 def read_status():
-    """-> (ports {port: {path: target}}, funnels [host:port]). Raises on any read or shape problem."""
+    """-> (ports {port or svc:name:port: {path: target}}, funnels [host:port]). Raises on any read or shape problem."""
     if STATUS_FILE:
         raw = open(STATUS_FILE).read()
     else:
@@ -49,34 +49,55 @@ def read_status():
     d = json.loads(raw)
     if not isinstance(d, dict):
         raise RuntimeError("serve status is not an object")
-    ports = {}
+    # What runs with --bg is at the top level. A `serve` or `funnel` without --bg is under Foreground.<session>,
+    # with the same shape. A Tailscale Service is under Services.<svc:name> (TCP, Web, Tun), with its own ports.
+    ports, funnels = {}, set()
+    for cfg in (d, *(d.get("Foreground") or {}).values()):
+        _read_config(cfg or {}, "", ports)
+        funnels.update(hp for hp, on in ((cfg or {}).get("AllowFunnel") or {}).items() if on)
+    for name, cfg in (d.get("Services") or {}).items():
+        _read_config(cfg or {}, f"{name}:", ports)
+        if (cfg or {}).get("Tun"):
+            ports[f"{name}:tun"] = {"(tun)": "all traffic"}
+    return ports, sorted(funnels)
+
+
+def _read_config(d, prefix, ports):
+    """Add one config's ports to `ports`. prefix is "" for this machine, "svc:name:" for a Service."""
     for port, spec in (d.get("TCP") or {}).items():
-        ports.setdefault(str(port), {})
+        paths = ports.setdefault(f"{prefix}{port}", {})
         if isinstance(spec, dict) and spec.get("TCPForward"):
-            ports[str(port)]["(tcp)"] = str(spec["TCPForward"])
+            paths["(tcp)"] = str(spec["TCPForward"])
     for hostport, web in (d.get("Web") or {}).items():
-        port = hostport.rsplit(":", 1)[-1]
-        ports.setdefault(port, {})
+        paths = ports.setdefault(prefix + hostport.rsplit(":", 1)[-1], {})
         for path, h in ((web or {}).get("Handlers") or {}).items():
-            ports[port][path] = str((h or {}).get("Proxy") or (h or {}).get("Path") or (h or {}).get("Text") or "?")
-    funnels = sorted(hp for hp, on in (d.get("AllowFunnel") or {}).items() if on)
-    return ports, funnels
+            h = h or {}
+            paths[path] = str(h.get("Proxy") or h.get("Path") or h.get("Text") or h.get("Redirect") or "?")
+
+
+def port_order(key):
+    name, _, port = key.rpartition(":")
+    return name, int(port) if port.isdigit() else 0
+
+
+def label(key):
+    return f":{key}" if key.isdigit() else key
 
 
 def drift(base, ports, funnels):
     """-> (crit lines, warn lines, info lines)."""
     crit = [f"FUNNEL ON (public internet): {hp}" for hp in funnels]
     warn, info = [], []
-    for port in sorted(ports, key=int):
+    for port in sorted(ports, key=port_order):
         if port not in base:
             tg = ", ".join(f"{p} -> {t}" for p, t in sorted(ports[port].items())) or "no handler"
-            warn.append(f"new port :{port} ({tg})")
+            warn.append(f"new port {label(port)} ({tg})")
         elif ports[port] != base[port]:
             was = ", ".join(f"{p} -> {t}" for p, t in sorted(base[port].items()))
             now = ", ".join(f"{p} -> {t}" for p, t in sorted(ports[port].items()))
-            warn.append(f"port :{port} changed: {was}  =>  {now}")
-    for port in sorted(set(base) - set(ports), key=int):
-        info.append(f"approved port :{port} is no longer published")
+            warn.append(f"port {label(port)} changed: {was}  =>  {now}")
+    for port in sorted(set(base) - set(ports), key=port_order):
+        info.append(f"approved port {label(port)} is no longer published")
     return crit, warn, info
 
 

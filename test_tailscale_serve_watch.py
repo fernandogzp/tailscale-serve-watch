@@ -149,5 +149,42 @@ r = run_ts(code=2, err=long_err)
 check("tailscale command: error keeps only the first 200 stderr chars",
       r.returncode == 1 and "exit 2: " + "e" * 200 in r.stdout and long_err not in r.stdout)
 
+# `tailscale serve`/`funnel` without --bg is stored under Foreground.<session> (ipn/serve.go)
+json.dump({"approved": BASE}, open(f"{T}/base.json", "w"))
+if os.path.exists(f"{T}/state.json"):
+    os.remove(f"{T}/state.json")
+status(BASE)
+top = json.load(open(f"{T}/status.json"))
+fg = {"TCP": {"10000": {"HTTPS": True}}, "Web": {"box.ts.net:10000": {"Handlers": {"/": {"Proxy": "http://127.0.0.1:1"}}}},
+      "AllowFunnel": {"box.ts.net:10000": True}}
+status({}, raw=json.dumps({**top, "Foreground": {"sess1": fg}}))
+rc, out, al = run()
+check("a foreground Funnel is crit and its port is new", rc == 0 and len(al) == 1 and al[0].startswith("crit|")
+      and "box.ts.net:10000" in al[0] and "new port :10000" in al[0])
+rc, out, al = run("--approve")
+check("--approve refuses while a foreground Funnel is on", rc == 2)
+
+# Tailscale Services: Services.<svc:name> with its own TCP, Web and Tun
+svc = {"TCP": {"443": {"HTTPS": True}}, "Web": {"db.ts.net:443": {"Handlers": {"/": {"Proxy": "http://localhost:3000"}}}}}
+status({}, raw=json.dumps({**top, "Services": {"svc:db": svc}}))
+rc, out, al = run(now=2000)
+check("a Service is not hidden behind the same approved port of the machine",
+      rc == 0 and "new port svc:db:443 (/ -> http://localhost:3000)" in out)
+status({}, raw=json.dumps({**top, "Services": {"svc:vpn": {"Tun": True}}}))
+rc, out, al = run(now=3000)
+check("a Service in Tun mode is reported", rc == 0 and "new port svc:vpn:tun" in out)
+status({}, raw=json.dumps({**top, "Services": {"svc:db": svc}}))
+rc, out, al = run("--approve")
+rc, out, al = run(now=4000)
+check("an approved Service matches the approved list", rc == 0 and out.startswith("ok: 3 ports"))
+status(BASE)
+rc, out, al = run(now=5000)
+check("an approved Service that is gone is info only", rc == 0 and "approved port svc:db:443 is no longer published" in out)
+
+status({}, raw=json.dumps({"Web": {"box.ts.net:443": {"Handlers": {"/": {"Redirect": "https://a.example"}}}}}))
+rc, out, al = run("--approve")
+check("a Redirect target is kept, so a changed one is seen",
+      json.load(open(f"{T}/base.json"))["approved"] == {"443": {"/": "https://a.example"}})
+
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
