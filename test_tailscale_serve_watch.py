@@ -248,5 +248,16 @@ rc, out, al = run("--approve")
 check("empty handler is stored as ? for its port and path",
       rc == 0 and json.load(open(f"{T}/base.json"))["approved"] == {"443": {"/api": "?"}})
 
+import importlib.machinery, importlib.util
+loader = importlib.machinery.SourceFileLoader("tsw_script", SCRIPT)
+spec = importlib.util.spec_from_loader("tsw_script", loader)
+tsw = importlib.util.module_from_spec(spec)
+loader.exec_module(tsw)
+check("new port with a handler lists its path -> target",
+      tsw.drift({}, {"9999": {"/": "http://localhost:9999"}}, [])[1]
+      == ["new port :9999 (/ -> http://localhost:9999)"])
+check("new port with no handler says no handler",
+      tsw.drift({}, {"9999": {}}, [])[1] == ["new port :9999 (no handler)"])
+
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
