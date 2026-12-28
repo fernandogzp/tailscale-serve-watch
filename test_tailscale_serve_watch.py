@@ -259,5 +259,12 @@ check("new port with a handler lists its path -> target",
 check("new port with no handler says no handler",
       tsw.drift({}, {"9999": {}}, [])[1] == ["new port :9999 (no handler)"])
 
+status(BASE)
+env = {**os.environ, "TSW_STATUS_FILE": f"{T}/status.json", "TSW_BASELINE": f"{T}/base.json",
+       "TSW_STATE": f"{T}/made/up/state.json", "TSW_ALERT": f"{T}/alert", "TSW_NOW": "1000"}
+r = subprocess.run([sys.executable, SCRIPT], env=env, capture_output=True, text=True)
+check("the check creates the folder of the state file",
+      r.returncode == 0 and os.path.exists(f"{T}/made/up/state.json"))
+
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
