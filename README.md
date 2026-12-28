@@ -68,6 +68,9 @@ One Python file with no dependencies. Copy `tailscale-serve-watch` to a director
 
 `tailscale-serve-watch --show` prints the approved list against what is published now.
 
+Upgrading: an approved list written by an earlier version holds `?` for a Redirect. The first run reports it as changed;
+look at it and run `--approve` once. The folder of the state file must be writable, or the same alert comes at every run.
+
 | Variable | Default |
 |---|---|
 | `TSW_ALERT` | none: print only |
