@@ -11,6 +11,7 @@ It compares `tailscale serve status --json` with a list you approved:
   - an approved port that is gone                          -> printed only (less exposure is not an alert)
 It alerts when the drift CHANGES, again every 24 h while it lasts, and once with "ok" when it clears.
 A failed or unparsable read is no data: exit 1 and no alert about ports.
+Without a usable approved list it exits 1; a Funnel is still alerted as crit.
 Read-only: it never closes anything.
 
   tailscale-serve-watch              check (run it from a timer)
@@ -115,6 +116,43 @@ def alert(sev, msg):
     return code == 0
 
 
+def read_baseline():
+    base = json.load(open(BASELINE))["approved"]
+    if not isinstance(base, dict) or not all(isinstance(paths, dict) for paths in base.values()):
+        raise ValueError("not a list of approved ports")
+    return base
+
+
+def read_state():
+    try:
+        st = json.load(open(STATE))
+        return st if isinstance(st, dict) else {"sig": "", "last": 0}
+    except Exception:
+        return {"sig": "", "last": 0}
+
+
+def write_state(st):
+    os.makedirs(os.path.dirname(STATE) or ".", exist_ok=True)
+    tmp = STATE + ".tmp"
+    json.dump(st, open(tmp, "w"))
+    os.replace(tmp, STATE)
+
+
+def funnel_without_baseline(funnels):
+    """With no approved list there is nothing to compare with, but a Funnel is crit whatever the list says."""
+    st = read_state()
+    sig = json.dumps([funnels, "no baseline"])
+    if not funnels:
+        if str(st.get("sig")).endswith('"no baseline"]'):
+            write_state({"sig": "", "last": 0})  # so that the next Funnel pages again
+        return
+    if sig != st.get("sig") or NOW - st.get("last", 0) >= RENAG_S:
+        lines = " · ".join(f"FUNNEL ON (public internet): {hp}" for hp in funnels)
+        if alert("crit", f"Tailscale FUNNEL is on: {lines}. There is no usable approved list either. "
+                         "Look at: tailscale funnel status."):
+            write_state({"sig": sig, "last": NOW})
+
+
 def main():
     arg = sys.argv[1] if len(sys.argv) > 1 else ""
     try:
@@ -134,9 +172,11 @@ def main():
         print(f"baseline written: {len(ports)} ports -> {BASELINE}")
         return 0
     try:
-        base = json.load(open(BASELINE))["approved"]
+        base = read_baseline()
     except Exception as e:
         print(f"tailscale-serve-watch: no usable baseline at {BASELINE} ({type(e).__name__}); run --approve")
+        if arg != "--show":
+            funnel_without_baseline(funnels)
         return 1
     crit, warn, info = drift(base, ports, funnels)
     if arg == "--show":
@@ -144,10 +184,7 @@ def main():
         for line in crit + warn + info:
             print(" -", line)
         return 0
-    try:
-        st = json.load(open(STATE))
-    except Exception:
-        st = {"sig": "", "last": 0}
+    st = read_state()
     sig = json.dumps([crit, warn])
     sent = True
     for line in info:
@@ -168,10 +205,7 @@ def main():
         if sent:
             st = {"sig": "", "last": 0}
         print(f"ok: {len(ports)} ports published, all approved, no Funnel")
-    os.makedirs(os.path.dirname(STATE) or ".", exist_ok=True)
-    tmp = STATE + ".tmp"
-    json.dump(st, open(tmp, "w"))
-    os.replace(tmp, STATE)
+    write_state(st)
     return 0 if sent else 1
 
 

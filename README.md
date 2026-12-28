@@ -8,7 +8,8 @@ Tells you when a machine starts publishing something new through Tailscale.
 internet. Each is one command, and on a machine where agents and scripts run commands, one of them can run
 it. Nothing compares what is published now with what you meant to publish.
 
-This script keeps an approved list and compares it with `tailscale serve status --json` every time it runs.
+This script keeps an approved list and compares it with `tailscale serve status --json` every time it runs. That includes what runs without `--bg` (`Foreground` in
+the JSON) and Tailscale Services (`Services`), whose ports are listed as `svc:name:port`.
 
 | What it sees | What it does |
 |---|---|
@@ -17,6 +18,8 @@ This script keeps an approved list and compares it with `tailscale serve status 
 | an approved port whose target changed | alert `warn` |
 | an approved port that is gone | prints it; less exposure is not an alert |
 | it cannot read or parse the status | exit 1, no alert about ports |
+| there is no usable approved list | exit 1; alert `crit` if a Funnel is on, otherwise no alert |
+| the alert command fails | exit 1; the same message is sent again on the next run |
 
 It alerts when the difference changes, again every 24 hours while it lasts, and once with `ok` when it
 clears. It only reads: it never closes a port.
@@ -96,6 +99,47 @@ PASS truncated JSON: exit 1, no alert
 PASS empty serve config: both approved ports reported gone, no warn/crit
 PASS no alert command set: the drift is printed and nothing breaks
 PASS --approve creates the folder for the approved list
+PASS --approve writes the baseline with indent=1
+PASS --show with no funnels says none
+PASS --show with a Funnel prints it
+PASS --show prints crit, warn and info lines
+PASS tailscale command: stdout is captured and parsed
+PASS tailscale command: exit 0 is success
+PASS tailscale command: error keeps only the first 200 stderr chars
+PASS tailscale status command uses a 20 second timeout
+PASS alert command runs with a 60 second timeout
+PASS Path handler target is kept for its port and path
+PASS empty handler is stored as ? for its port and path
+PASS new port with a handler lists its path -> target
+PASS new port with no handler says no handler
+PASS --approve sorts approved port keys in the baseline
+PASS main returns 0 after writing the baseline
+PASS main returns 0 after showing the baseline
+PASS state file without last: the same drift still re-nags at exactly 24 h
+PASS a clean check rewrites the state file reset
+PASS the check creates the folder of the state file
+PASS main returns 0 after a check
+PASS a foreground Funnel is crit and its port is new
+PASS --approve refuses while a foreground Funnel is on
+PASS a Service is not hidden behind the same approved port of the machine
+PASS a Service in Tun mode is reported
+PASS an approved Service matches the approved list
+PASS an approved Service that is gone is info only
+PASS a Redirect target is kept, so a changed one is seen
+PASS failed alert: exit 1 and it says so
+PASS failed alert: sent again on the next run
+PASS alert command that does not exist: exit 1, no traceback
+PASS failed ok message: exit 1
+PASS failed ok message: sent again
+PASS Funnel with no baseline: crit, exit 1
+PASS Funnel with no baseline: no second page 15 min later
+PASS Funnel with no baseline: again after 24 h
+PASS no baseline and the Funnel is off: exit 1, no alert
+PASS no baseline: a Funnel turned on again pages again
+PASS Funnel with a corrupt baseline (not JSON): crit
+PASS Funnel with a corrupt baseline (not a port map): crit
+PASS Funnel with a corrupt baseline (no approved key): crit
+PASS --show with no baseline never pages
 ALL PASS
 ```
 
@@ -104,9 +148,12 @@ ALL PASS
 - **It sees only this machine.** It reads the local serve config, not your tailnet's ACLs or other nodes.
 - **It runs on a timer.** Something published and removed between two runs is never seen.
 - **Without `TSW_ALERT` nobody is told.** The exit code is 0 on drift, so a timer will not fail either.
+- **A port that changes between HTTPS and plain HTTP is not seen.** Only the port, its paths and their
+  targets are compared.
 - **A watcher that cannot read is silent about ports.** It exits 1. Make the timer's failure reach you.
-- **The JSON shape is Tailscale's, and it can change.** The script reads `TCP`, `Web` and `AllowFunnel`.
-  I checked it against Tailscale 1.104.7 on one machine.
+- **The JSON shape is Tailscale's, and it can change.** The script reads `TCP`, `Web`, `AllowFunnel`,
+  `Foreground` and `Services`, as `ipn/serve.go` in Tailscale's source declares them. On a real machine
+  (Tailscale 1.104.7) it has only run against a config without `Foreground` or `Services`.
 - **Whoever can run `--approve` can hide a change.** It is a check against mistakes, not against someone
   who wants to get around it.
 
