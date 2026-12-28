@@ -238,6 +238,15 @@ for name, broken in (("not JSON", "{"), ("not a port map", '{"approved": []}'), 
 os.remove(f"{T}/base.json")
 rc, out, al = run("--show")
 check("--show with no baseline never pages", rc == 1 and not al)
+status({}, raw=json.dumps({"Web": {"box.ts.net:443": {"Handlers": {"/api": {"Path": "/path-target"}}}}}))
+rc, out, al = run("--approve")
+check("Path handler target is kept for its port and path",
+      rc == 0 and json.load(open(f"{T}/base.json"))["approved"] == {"443": {"/api": "/path-target"}})
+
+status({}, raw=json.dumps({"Web": {"box.ts.net:443": {"Handlers": {"/api": None}}}}))
+rc, out, al = run("--approve")
+check("empty handler is stored as ? for its port and path",
+      rc == 0 and json.load(open(f"{T}/base.json"))["approved"] == {"443": {"/api": "?"}})
 
 print("ALL PASS" if ok else "SOME FAILED")
 sys.exit(0 if ok else 1)
