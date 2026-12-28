@@ -106,19 +106,6 @@ PASS --show prints crit, warn and info lines
 PASS tailscale command: stdout is captured and parsed
 PASS tailscale command: exit 0 is success
 PASS tailscale command: error keeps only the first 200 stderr chars
-PASS tailscale status command uses a 20 second timeout
-PASS alert command runs with a 60 second timeout
-PASS Path handler target is kept for its port and path
-PASS empty handler is stored as ? for its port and path
-PASS new port with a handler lists its path -> target
-PASS new port with no handler says no handler
-PASS --approve sorts approved port keys in the baseline
-PASS main returns 0 after writing the baseline
-PASS main returns 0 after showing the baseline
-PASS state file without last: the same drift still re-nags at exactly 24 h
-PASS a clean check rewrites the state file reset
-PASS the check creates the folder of the state file
-PASS main returns 0 after a check
 PASS a foreground Funnel is crit and its port is new
 PASS --approve refuses while a foreground Funnel is on
 PASS a Service is not hidden behind the same approved port of the machine
