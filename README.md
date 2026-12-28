@@ -8,8 +8,9 @@ Tells you when a machine starts publishing something new through Tailscale.
 internet. Each is one command, and on a machine where agents and scripts run commands, one of them can run
 it. Nothing compares what is published now with what you meant to publish.
 
-This script keeps an approved list and compares it with `tailscale serve status --json` every time it runs. That includes what runs without `--bg` (`Foreground` in
-the JSON) and Tailscale Services (`Services`), whose ports are listed as `svc:name:port`.
+This script keeps an approved list and compares it with `tailscale serve status --json` every time it runs.
+That includes what runs without `--bg` (`Foreground` in the JSON) and Tailscale Services (`Services`), whose
+ports are listed as `svc:name:port`.
 
 | What it sees | What it does |
 |---|---|
