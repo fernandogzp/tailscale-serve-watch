@@ -214,6 +214,26 @@ check("failed ok message: exit 1", rc == 1 and len(al) == 1)
 rc, out, al = run_with(f"{T}/alert", 4 * 24 * 3600 + 900)
 check("failed ok message: sent again", rc == 0 and len(al) == 1 and al[0].startswith("ok|"))
 
+# the ok message fails, and the same Funnel is back before it could be sent: that is a new page
+t0 = 5 * 24 * 3600
+status(BASE, funnel=["443"])
+rc, out, al = run_with(f"{T}/alert", t0)
+check("a Funnel is told", len(al) == 1 and al[0].startswith("crit|"))
+status(BASE)
+rc, out, al = run_with(f"{T}/bad-alert", t0 + 900)
+status(BASE, funnel=["443"])
+rc, out, al = run_with(f"{T}/alert", t0 + 1800)
+check("a Funnel that is back after a failed ok message is told again", rc == 0 and len(al) == 1 and al[0].startswith("crit|"))
+rc, out, al = run_with(f"{T}/alert", t0 + 2700)
+check("... and only once", not al)
+# the ok message says what is true when an approved port is gone
+status({})
+rc, out, al = run_with(f"{T}/alert", t0 + 3600)
+check("ok with an approved port gone does not say that the list is matched",
+      len(al) == 1 and al[0].startswith("ok|") and "publishes only approved ports again (0 ports" in al[0])
+status(BASE)
+run_with(f"{T}/alert", t0 + 4500)
+
 # a Funnel pages even when there is no list to compare with (--approve refuses while it is on)
 os.remove(f"{T}/base.json")
 status(BASE, funnel=["443"])

@@ -201,9 +201,10 @@ def main():
         print(f"DRIFT: {len(crit)} crit, {len(warn)} warn: " + " | ".join(crit + warn))
     else:
         if st.get("sig"):
-            sent = alert("ok", f"Tailscale serve matches the approved list again ({len(ports)} ports, no Funnel)")
-        if sent:
-            st = {"sig": "", "last": 0}
+            again = "publishes only approved ports again" if info else "matches the approved list again"
+            sent = alert("ok", f"Tailscale serve {again} ({len(ports)} ports, no Funnel)")
+        # an ok that did not go out is sent again, and a drift that comes back meanwhile is news, not "told already"
+        st = {"sig": "" if sent else "ok not sent", "last": 0}
         print(f"ok: {len(ports)} ports published, all approved, no Funnel")
     write_state(st)
     return 0 if sent else 1
