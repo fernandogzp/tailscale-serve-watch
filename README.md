@@ -122,6 +122,10 @@ PASS failed alert: sent again on the next run
 PASS alert command that does not exist: exit 1, no traceback
 PASS failed ok message: exit 1
 PASS failed ok message: sent again
+PASS a Funnel is told
+PASS a Funnel that is back after a failed ok message is told again
+PASS ... and only once
+PASS ok with an approved port gone does not say that the list is matched
 PASS Funnel with no baseline: crit, exit 1
 PASS Funnel with no baseline: no second page 15 min later
 PASS Funnel with no baseline: again after 24 h
@@ -131,6 +135,11 @@ PASS Funnel with a corrupt baseline (not JSON): crit
 PASS Funnel with a corrupt baseline (not a port map): crit
 PASS Funnel with a corrupt baseline (no approved key): crit
 PASS --show with no baseline never pages
+PASS Path handler target is kept for its port and path
+PASS empty handler is stored as ? for its port and path
+PASS new port with a handler lists its path -> target
+PASS new port with no handler says no handler
+PASS the check creates the folder of the state file
 ALL PASS
 ```
 
